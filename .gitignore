@@ -1,0 +1,7 @@
+tools
+pys60/cert/
+pys60/build/
+pys60/dist/
+*.pem
+*.pyc
+retrostore_log*.txt
