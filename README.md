@@ -26,3 +26,11 @@ UID `0xE7A3D5CE`. The package depends on S60 3rd Edition as a whole (platform UI
 ## Updating
 
 Options > Refresh catalogue loads the current list. Entries you downloaded before show `[got x.y.z]`, or `[UPDATE: got x.y.z]` when the catalogue has a newer version. RetroStore also checks itself: the RetroArchive site lists it, so when a newer RetroStore is released, Refresh offers to download it.
+
+## Related
+
+The relay and the HTTP client are also published separately as [s60-http-relay](https://github.com/manojanasuri16/s60-http-relay).
+
+## License
+
+MIT, see LICENSE.
