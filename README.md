@@ -2,7 +2,7 @@
 
 An app store for the RetroArchive catalogue, for Nokia S60 3rd Edition phones (N79, N82 and other FP1/FP2 models) with Python for S60 1.4.5.
 
-It lists the apps and games on [RetroArchive](https://manojanasuri16.github.io/RetroArchive/), downloads the one you pick to the memory card (`E:\Install\`) and opens the phone's installer.
+It shows a grid of icons with Apps / Games / Mine tabs. Pick one to open its page (icon, version, size, a short summary), then Download and install, with a progress bar. It lists the apps and games on [RetroArchive](https://manojanasuri16.github.io/RetroArchive/), downloads the one you pick to the memory card (`E:\Install\`) and opens the phone's installer.
 
 ## How it works
 

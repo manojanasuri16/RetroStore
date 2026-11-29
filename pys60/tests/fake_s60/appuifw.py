@@ -12,6 +12,10 @@ class _App(object):
         self.screen = 'normal'
         self.exited = 0
 
+    def set_tabs(self, names, cb): self.tabs = (names, cb)
+
+    def activate_tab(self, i): self.tab = i
+
     def set_exit(self):
         self.exited = 1
 
@@ -49,6 +53,7 @@ class Canvas(object):
         self.keys = {}
         self.blits = 0
         self.last = None
+        self.drawn = []
 
     @property
     def size(self):
@@ -60,6 +65,12 @@ class Canvas(object):
 
     def bind(self, code, cb):
         self.keys[code] = cb
+
+    def clear(self, colour=0): self.drawn = []
+
+    def rectangle(self, coords, **k): self.drawn.append(("rect", coords))
+
+    def text(self, xy, t, **k): self.drawn.append(("text", t))
 
     def blit(self, img, **k):
         self.blits += 1

@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SITE = "https://manojanasuri16.github.io/RetroArchive/"
 ALLOW = [
     "https://github.com/manojanasuri16/",
+    "https://manojanasuri16.github.io/RetroArchive/media/",   # app icons
 ]
 UA = {"User-Agent": "RetroStore-relay/0.1"}
 

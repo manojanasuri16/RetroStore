@@ -1,4 +1,4 @@
-# RetroStore 0.2.0: an app store for the RetroArchive catalogue, for S60 3rd
+# RetroStore 0.4.0: an app store for the RetroArchive catalogue, for S60 3rd
 # Edition phones (FP1 and FP2) with Python for S60 1.4.5 (Python 2.2).
 # Fetches catalog.txt from a RetroStore relay over plain HTTP (old Symbian TLS
 # cannot talk to today's HTTPS servers), downloads the chosen .sis/.sisx/.jar
@@ -9,13 +9,26 @@ import os
 import socket
 import e32
 import appuifw
+import graphics
+import key_codes
 
-VERSION = u"0.2.0"
+VERSION = u"0.4.0"
 # The relay is a small HTTP server (relay/relay.py). Change it in the app with
 # Options > Server address, or here for a new default.
-DEFAULT_SERVER = "http://retrostore.invalid:8080/"
+DEFAULT_SERVER = "http://192.168.1.10:1750/"   # test relay on the owner's PC
 CFG_DIR = "C:\\Data\\retrostore\\"
-FILTERS = [u"All", u"Apps", u"Games", u"Mine", u"Community"]
+ICON_DIR = CFG_DIR + "icons\\"
+ICON = 48
+CELL_H = 88
+COLS = 3
+# RetroArchive colours
+C_BG = 0xE5D3AE
+C_INK = 0x111111
+C_SEL = 0x78A2D6
+C_RED = 0xD65A5A
+C_GREY = 0x555555
+TILE_COL = [0xD65A5A, 0x78A2D6, 0x6B8E5A, 0xC9A04A, 0x8A6FB0, 0x4F8A8B]
+TABS = [u"Apps", u"Games", u"Mine"]
 
 
 def to_u(s):
@@ -106,6 +119,14 @@ class Entry:
         self.platform = f[8]
         self.tagline = f[9]
         self.url = f[10]
+        self.icon = ""
+        self.summary = ""
+        if len(f) > 11:
+            self.icon = f[11]
+        if len(f) > 12:
+            self.summary = f[12]
+        if not self.summary:
+            self.summary = self.tagline
 
 
 def parse_catalog(text):
@@ -131,9 +152,77 @@ def matches(e, flt):
         return e.kind == "game"
     if flt == u"Mine":
         return e.source == "mine"
-    if flt == u"Community":
-        return e.source != "mine"
     return 1
+
+
+# ---- grid layout (pure functions, tested on the PC) ----------------------------
+
+def wrap_name(name, maxc):
+    """Splits a name over at most two lines of maxc characters."""
+    words = name.split(" ")
+    lines = [""]
+    for w in words:
+        cur = lines[-1]
+        if not cur:
+            lines[-1] = w
+        elif len(cur) + 1 + len(w) <= maxc:
+            lines[-1] = cur + " " + w
+        elif len(lines) < 2:
+            lines.append(w)
+        else:
+            lines[-1] = cur + " " + w
+    out = []
+    for ln in lines[:2]:
+        if len(ln) > maxc:
+            ln = ln[:maxc - 1] + "~"
+        out.append(ln)
+    return out
+
+
+def wrap_text(text, maxc, maxlines):
+    """Greedy word wrap into at most maxlines lines of maxc characters."""
+    lines = []
+    cur = ""
+    for w in text.split(" "):
+        if not w:
+            continue
+        if cur and len(cur) + 1 + len(w) > maxc:
+            lines.append(cur)
+            cur = ""
+        while len(w) > maxc:
+            lines.append(w[:maxc])
+            w = w[maxc:]
+        if cur:
+            cur = cur + " " + w
+        else:
+            cur = w
+    if cur:
+        lines.append(cur)
+    if len(lines) > maxlines:
+        lines = lines[:maxlines]
+        lines[-1] = lines[-1][:maxc - 3] + "..."
+    return lines
+
+
+def cell_xy(i, cw, ch, top_row):
+    """Top-left corner of grid cell i, given the first visible row."""
+    return ((i % COLS) * cw, (i / COLS - top_row) * ch)
+
+
+def scroll_to(cur, rows_vis, top_row):
+    row = cur / COLS
+    if row < top_row:
+        return row
+    if row >= top_row + rows_vis:
+        return row - rows_vis + 1
+    return top_row
+
+
+def tile_colour(slug):
+    n = 0
+    for ch in slug:
+        n = (n * 31 + ord(ch)) % 9973
+    return TILE_COL[n % len(TILE_COL)]
 
 
 # ---- tiny HTTP/1.0 client over plain sockets ---------------------------------
@@ -163,8 +252,15 @@ def http_get(url, sink, progress=None, cancelled=None):
     """GET url. sink(data) gets the body in pieces. Returns (status, length).
     progress(done, total) is called now and then; cancelled() ends it early."""
     host, port, path = split_url(url)
+    log("GET " + url)
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(20)
+    except:
+        log("settimeout not available")
+    log("connecting to " + host + ":" + str(port))
     s.connect((host, port))
+    log("connected")
     s.send("GET " + path + " HTTP/1.0\r\nHost: " + host +
            "\r\nUser-Agent: RetroStore/0.1\r\nConnection: close\r\n\r\n")
     buf = ""
@@ -181,6 +277,7 @@ def http_get(url, sink, progress=None, cancelled=None):
     head, body = buf[:k], buf[k + 4:]
     first = head.split("\r\n")[0].split(" ")
     status = int(first[1])
+    log("status " + str(status))
     total = -1
     for h in head.split("\r\n")[1:]:
         if h.lower().find("content-length:") == 0:
@@ -274,7 +371,7 @@ def load_cfg():
             if i < 0:
                 continue
             k, v = ln[:i], ln[i + 1:].strip()
-            if k == "server" and v:
+            if k == "srv" and v:
                 cfg["server"] = v
             elif k == "apid":
                 try:
@@ -296,7 +393,7 @@ def save_cfg(cfg):
         if not os.path.exists(CFG_DIR):
             os.makedirs(CFG_DIR)
         f = open(CFG_DIR + "retrostore.cfg", "w")
-        f.write("server=" + cfg["server"] + "\n")
+        f.write("srv=" + cfg["server"] + "\n")
         if cfg["apid"] is not None:
             f.write("apid=" + str(cfg["apid"]) + "\n")
         for k in cfg["got"].keys():
@@ -313,23 +410,36 @@ class Store:
         self.cfg = load_cfg()
         self.entries = []
         self.shown = []
-        self.flt = u"All"
+        self.canvas = None
+        self.cur = 0
+        self.top_row = 0
+        self.icons = {}
+        self.icon_fail = {}
+        self.icon_timer = None
+        self.net_ready = 0
+        self.flt = TABS[0]
+        self.mode = "grid"
+        self.status = u""
+        self.page_entry = None
+        self.pcanvas = None
+        self.dl = None
+        self.tabs_ok = 1
         self.header = ""
         self.cancel = 0
         self.busy = 0
         self.lock = e32.Ao_lock()
         self.content = None
-        appuifw.app.title = u"RetroStore"
-        appuifw.app.exit_key_handler = self.quit
-        appuifw.app.menu = [
-            (u"Refresh catalogue", self.refresh),
-            (u"Filter", self.pick_filter),
-            (u"Server address", self.set_server),
-            (u"Wi-Fi / access point", self.change_ap),
-            (u"About", self.about),
-            (u"Exit", self.quit),
-        ]
+        self.load_cached()
         self.show()
+
+    def load_cached(self):
+        try:
+            f = open(CFG_DIR + "catalog.txt", "r")
+            t = f.read()
+            f.close()
+            self.header, self.entries = parse_catalog(t)
+        except:
+            self.entries = []
 
     def server(self):
         s = self.cfg["server"]
@@ -350,8 +460,11 @@ class Store:
         try:
             apo = socket.access_point(self.cfg["apid"])
             socket.set_default_access_point(apo)
+            log("access point " + str(self.cfg["apid"]))
+            self.net_ready = 1
             try:
                 apo.start()
+                log("ap started, ip " + str(apo.ip()))
             except:
                 log("ap start: " + str(sys.exc_info()[1]))
             return 1
@@ -386,46 +499,305 @@ class Store:
 
     def show(self):
         self.shown = []
-        items = []
         for e in self.entries:
             if matches(e, self.flt):
                 self.shown.append(e)
-                items.append(self.label(e))
-        if not items:
-            if self.entries:
-                items = [(u"Nothing in this filter", u"")]
-            else:
-                items = [(u"No catalogue yet", u"Options > Refresh catalogue")]
-        self.box = appuifw.Listbox(items, self.opened)
-        appuifw.app.body = self.box
-        appuifw.app.title = u"RetroStore: " + self.flt
+        if self.cur >= len(self.shown):
+            self.cur = 0
+        if self.canvas is None:
+            self.canvas = appuifw.Canvas(redraw_callback=self.redraw)
+            c = self.canvas
+            c.bind(key_codes.EKeyUpArrow, lambda self=self: self.move(-COLS))
+            c.bind(key_codes.EKeyDownArrow, lambda self=self: self.move(COLS))
+            c.bind(key_codes.EKeyLeftArrow, lambda self=self: self.move(-1))
+            c.bind(key_codes.EKeyRightArrow, lambda self=self: self.move(1))
+            c.bind(key_codes.EKeySelect, self.opened)
+            try:
+                c.bind(key_codes.EKey5, self.opened)
+                c.bind(key_codes.EKey2, lambda self=self: self.move(-COLS))
+                c.bind(key_codes.EKey8, lambda self=self: self.move(COLS))
+                c.bind(key_codes.EKey4, lambda self=self: self.move(-1))
+                c.bind(key_codes.EKey6, lambda self=self: self.move(1))
+            except:
+                pass
+        self.set_grid_ui()
+        self.fit_scroll()
+        self.redraw()
+        self.start_icons()
 
-    def pick_filter(self):
-        i = appuifw.popup_menu(FILTERS, u"Show")
-        if i is not None:
-            self.flt = FILTERS[i]
-            self.show()
+    def set_grid_ui(self):
+        """Grid screen: tabs (Apps / Games / Mine), grid menu, exit key quits."""
+        self.mode = "grid"
+        a = appuifw.app
+        a.body = self.canvas
+        a.title = u"RetroStore"
+        a.exit_key_handler = self.quit
+        menu = [(u"Refresh catalogue", self.refresh),
+                (u"Server address", self.set_server),
+                (u"Wi-Fi / access point", self.change_ap),
+                (u"About", self.about),
+                (u"Exit", self.quit)]
+        try:
+            a.set_tabs(TABS, self.tab_changed)
+            a.activate_tab(TABS.index(self.flt))
+        except:
+            # some FP1 firmwares give Python no tab bar: choose from the menu
+            self.tabs_ok = 0
+            a.title = u"RetroStore: " + self.flt
+            menu = [(u"Show: " + t, lambda self=self, t=t: self.tab_changed(TABS.index(t)))
+                    for t in TABS] + menu
+        a.menu = menu
+
+    def tab_changed(self, i):
+        if self.mode != "grid" or i < 0 or i >= len(TABS) or TABS[i] == self.flt:
+            return
+        self.flt = TABS[i]
+        self.cur = 0
+        self.top_row = 0
+        self.show()
+
+    def move(self, d):
+        if self.mode != "grid":
+            return
+        n = len(self.shown)
+        if not n:
+            return
+        i = self.cur + d
+        if i < 0 or i >= n:
+            return
+        self.cur = i
+        self.fit_scroll()
+        self.redraw()
+
+    def fit_scroll(self):
+        w, h = self.canvas.size
+        self.top_row = scroll_to(self.cur, max(h / CELL_H, 1), self.top_row)
+
+    # ---- drawing
+
+    def get_icon(self, e):
+        if self.icons.has_key(e.slug):
+            return self.icons[e.slug]
+        return None
+
+    def draw_cell(self, c, i, x, y, cw):
+        e = self.shown[i]
+        if i == self.cur:
+            c.rectangle((x + 2, y + 2, x + cw - 2, y + CELL_H - 2), outline=C_INK, fill=C_SEL, width=2)
+        ix = x + (cw - ICON) / 2
+        iy = y + 6
+        img = self.get_icon(e)
+        if img is not None:
+            c.blit(img, target=(ix, iy))
+        else:
+            c.rectangle((ix, iy, ix + ICON, iy + ICON), outline=C_INK, fill=tile_colour(e.slug), width=2)
+            c.text((ix + 15, iy + 33), to_u(e.name[:1].upper()), fill=0xFFFFFF, font="title")
+        got = self.cfg["got"].get(e.slug)
+        if got:
+            if newer(e.version, got):
+                c.rectangle((ix + ICON - 14, iy - 3, ix + ICON + 3, iy + 11), outline=C_INK, fill=C_RED, width=1)
+                c.text((ix + ICON - 11, iy + 8), u"!", fill=0xFFFFFF, font="dense")
+            else:
+                c.rectangle((ix + ICON - 14, iy - 3, ix + ICON + 3, iy + 11), outline=C_INK, fill=0x3A8A3A, width=1)
+                c.text((ix + ICON - 12, iy + 8), u"v", fill=0xFFFFFF, font="dense")
+        lines = wrap_name(e.name, cw / 6 - 1)
+        ty = iy + ICON + 14
+        for ln in lines:
+            c.text((x + (cw - len(ln) * 6) / 2, ty), to_u(ln), fill=C_INK, font="dense")
+            ty = ty + 12
+
+    def redraw(self, rect=None):
+        c = self.canvas
+        if c is None:
+            return
+        w, h = c.size
+        c.clear(C_BG)
+        if not self.shown:
+            if self.entries:
+                msg = u"Nothing in this filter"
+            else:
+                msg = u"No catalogue yet"
+            c.text((12, h / 2 - 6), msg, fill=C_INK, font="title")
+            c.text((12, h / 2 + 18), u"Options > Refresh catalogue", fill=C_GREY, font="dense")
+            return
+        cw = w / COLS
+        rows_vis = max(h / CELL_H, 1)
+        first = self.top_row * COLS
+        last = first + (rows_vis + 1) * COLS
+        i = first
+        while i < len(self.shown) and i < last:
+            x, y = cell_xy(i, cw, CELL_H, self.top_row)
+            if y < h:
+                self.draw_cell(c, i, x, y, cw)
+            i = i + 1
+        total_rows = (len(self.shown) + COLS - 1) / COLS
+        if total_rows > rows_vis:
+            bh = h * rows_vis / total_rows
+            by = h * self.top_row / total_rows
+            c.rectangle((w - 4, by, w - 1, by + bh), outline=C_INK, fill=C_INK)
+
+    # ---- icons: cached on the phone, fetched one at a time when idle
+
+    def icon_path(self, e):
+        return ICON_DIR + e.slug + ".png"
+
+    def load_icon(self, e):
+        try:
+            img = graphics.Image.open(self.icon_path(e))
+            self.icons[e.slug] = img.resize((ICON, ICON), keepaspect=1)
+            return 1
+        except:
+            log("icon load " + e.slug + ": " + str(sys.exc_info()[1]))
+            return 0
+
+    def start_icons(self):
+        if self.icon_timer is None:
+            self.icon_timer = e32.Ao_timer()
+        self.icon_timer.cancel()
+        self.icon_timer.after(0.3, self.next_icon)
+
+    def next_icon(self):
+        """Loads (or downloads) one icon per tick, visible rows first."""
+        if self.busy or not self.shown or self.mode != "grid":
+            return
+        w, h = self.canvas.size
+        first = self.top_row * COLS
+        order = []
+        i = first
+        while i < len(self.shown) and i < first + (h / CELL_H + 1) * COLS:
+            order.append(self.shown[i])
+            i = i + 1
+        for e in self.shown:
+            order.append(e)
+        for e in order:
+            if self.icons.has_key(e.slug) or self.icon_fail.has_key(e.slug):
+                continue
+            if os.path.exists(self.icon_path(e)):
+                if not self.load_icon(e):
+                    self.icon_fail[e.slug] = 1
+            elif e.icon and self.net_ready:
+                try:
+                    if not os.path.exists(ICON_DIR):
+                        os.makedirs(ICON_DIR)
+                    download_to(self.server() + "get?u=" + quote(e.icon), self.icon_path(e))
+                    self.load_icon(e)
+                except:
+                    log("icon fetch " + e.slug + ": " + str(sys.exc_info()[1]))
+                    self.icon_fail[e.slug] = 1
+            else:
+                continue
+            self.redraw()
+            self.icon_timer.after(0.2, self.next_icon)
+            return
+
+    # ---- app page: icon, name, summary, download, progress
 
     def opened(self):
-        i = self.box.current()
-        if i >= len(self.shown):
+        if self.cur >= len(self.shown):
             return
-        e = self.shown[i]
-        lines = [u"Details", u"Download and install"]
-        k = appuifw.popup_menu(lines, to_u(e.name))
-        if k == 0:
-            self.details(e)
-        elif k == 1:
-            self.fetch(e)
+        self.open_page(self.shown[self.cur])
 
-    def details(self, e):
-        t = to_u(e.name) + u" " + to_u(e.version) + u"\n" + to_u(e.tagline)
-        t = t + u"\n" + to_u(e.ext).upper() + u", " + human(e.size)
+    def open_page(self, e):
+        self.mode = "page"
+        self.page_entry = e
+        self.dl = None
+        self.status = u""
+        if self.pcanvas is None:
+            self.pcanvas = appuifw.Canvas(redraw_callback=self.redraw_page)
+            self.pcanvas.bind(key_codes.EKeySelect, self.page_download)
+            try:
+                self.pcanvas.bind(key_codes.EKey5, self.page_download)
+            except:
+                pass
+        a = appuifw.app
+        try:
+            a.set_tabs([], None)
+        except:
+            pass
+        a.body = self.pcanvas
+        a.title = to_u(e.name)
+        a.exit_key_handler = self.page_back
+        a.menu = [(u"Download and install", self.page_download),
+                  (u"Back to list", self.close_page),
+                  (u"Exit", self.quit)]
+        self.redraw_page()
+
+    def page_back(self):
+        if self.busy:
+            self.cancel = 1
+        else:
+            self.close_page()
+
+    def close_page(self):
+        if self.busy:
+            return
+        self.mode = "grid"
+        self.page_entry = None
+        self.show()
+
+    def page_download(self):
+        if self.mode == "page" and self.page_entry is not None:
+            self.fetch(self.page_entry)
+
+    def redraw_page(self, rect=None):
+        c = self.pcanvas
+        e = self.page_entry
+        if c is None or e is None:
+            return
+        w, h = c.size
+        c.clear(C_BG)
+        img = self.get_icon(e)
+        if img is not None:
+            c.blit(img, target=(10, 10))
+        else:
+            c.rectangle((10, 10, 10 + ICON, 10 + ICON), outline=C_INK, fill=tile_colour(e.slug), width=2)
+            c.text((25, 43), to_u(e.name[:1].upper()), fill=0xFFFFFF, font="title")
+        y = 28
+        for ln in wrap_name(e.name, (w - 76) / 9):
+            c.text((68, y), to_u(ln), fill=C_INK, font="title")
+            y = y + 17
+        info = e.version
+        if info:
+            info = "v" + info + "   "
+        info = info + e.ext.upper() + "   " + str(human(e.size))
+        c.text((68, 64), to_u(info), fill=C_GREY, font="dense")
+        c.rectangle((10, 74, w - 10, 76), outline=C_INK, fill=C_INK)
+        y = 94
+        for ln in wrap_text(e.summary, (w - 20) / 6, 8):
+            c.text((10, y), to_u(ln), fill=C_INK, font="dense")
+            y = y + 14
         if e.source != "mine":
-            t = t + u"\nThird-party software. Rights belong to its owners."
-        if e.platform == "java":
-            t = t + u"\nJava ME app."
-        appuifw.note(t, "info")
+            c.text((10, y + 4), u"3rd party: rights belong to its owners", fill=C_RED, font="dense")
+        got = self.cfg["got"].get(e.slug)
+        yb = h - 66
+        if got:
+            if newer(e.version, got):
+                c.text((10, yb), u"Update available (you have " + to_u(got) + u")", fill=C_RED, font="dense")
+            else:
+                c.text((10, yb), u"Downloaded v" + to_u(got), fill=0x3A8A3A, font="dense")
+        if self.dl is not None:
+            done, total = self.dl
+            c.rectangle((10, h - 52, w - 10, h - 34), outline=C_INK, fill=0xFFFFFF, width=2)
+            if total > 0:
+                fw = (w - 24) * done / total
+                if fw > 0:
+                    c.rectangle((12, h - 50, 12 + fw, h - 36), outline=C_SEL, fill=C_SEL)
+                label = u"%d%%  %s of %s" % (done * 100 / total, human(done), human(total))
+            else:
+                label = human(done)
+            c.text((14, h - 39), label, fill=C_INK, font="dense")
+            c.text((10, h - 20), u"Exit key: cancel", fill=C_GREY, font="dense")
+        else:
+            if self.status:
+                c.text((10, h - 36), self.status, fill=C_INK, font="dense")
+            c.rectangle((10, h - 28, w - 10, h - 6), outline=C_INK, fill=C_SEL, width=2)
+            if got and newer(e.version, got):
+                btn = u"Select: Update"
+            elif got:
+                btn = u"Select: Download again"
+            else:
+                btn = u"Select: Download and install"
+            c.text((18, h - 12), btn, fill=0xFFFFFF, font="dense")
 
     # ---- network actions
 
@@ -440,9 +812,19 @@ class Store:
             return
         self.busy = 1
         appuifw.app.title = u"Loading..."
+        log("refresh from " + self.server())
         try:
             text = fetch_text(self.server() + "catalog.txt")
             self.header, self.entries = parse_catalog(text)
+            self.net_ready = 1
+            try:
+                if not os.path.exists(CFG_DIR):
+                    os.makedirs(CFG_DIR)
+                f = open(CFG_DIR + "catalog.txt", "w")
+                f.write(text)
+                f.close()
+            except:
+                log("cache catalogue: " + str(sys.exc_info()[1]))
             self.show()
             self.busy = 0
             self.check_self_update()
@@ -460,6 +842,7 @@ class Store:
             if e.slug == "retrostore" and newer(e.version, str(VERSION)):
                 if appuifw.query(u"RetroStore " + to_u(e.version) + u" is available (you have " +
                                  VERSION + u"). Download it?", "query"):
+                    self.open_page(e)
                     self.fetch(e)
                 return
         appuifw.note(u"%d entries. RetroStore is up to date." % len(self.entries), "conf")
@@ -474,24 +857,28 @@ class Store:
             return
         self.busy = 1
         self.cancel = 0
+        self.status = u""
         d = install_dir()
         path = d + safe_name(e)
         old = appuifw.app.exit_key_handler
         appuifw.app.exit_key_handler = self.stop
-        last = [0]
+        last = [-2]
+        self.dl = (0, e.size)
+        self.redraw_page()
 
         def progress(done, total):
+            if total <= 0:
+                total = e.size
             pct = -1
             if total > 0:
                 pct = done * 100 / total
             if pct != last[0]:
                 last[0] = pct
-                if pct >= 0:
-                    appuifw.app.title = u"%d%% " % pct + to_u(e.name)
-                else:
-                    appuifw.app.title = human(done) + u" " + to_u(e.name)
+                self.dl = (done, total)
+                self.redraw_page()
             e32.ao_yield()
 
+        ok = 0
         try:
             url = self.server() + "get?u=" + quote(e.url)
             n = download_to(url, path, progress, lambda: self.cancel)
@@ -503,21 +890,20 @@ class Store:
                 raise IOError("wrong size: got %d, expected %d" % (n, e.size))
             self.cfg["got"][e.slug] = e.version or u"?"
             save_cfg(self.cfg)
-            appuifw.app.exit_key_handler = old
-            appuifw.app.title = u"RetroStore: " + self.flt
-            self.busy = 0
-            self.show()
-            if appuifw.query(u"Saved to " + to_u(path) + u". Install now?", "query"):
-                self.install(path)
-            return
+            ok = 1
+            self.status = u"Saved to " + to_u(path)
         except Cancelled:
-            appuifw.note(u"Cancelled.", "info")
+            self.status = u"Cancelled."
         except:
             log("download: " + str(sys.exc_info()[1]))
-            appuifw.note(u"Download failed: " + to_u(str(sys.exc_info()[1])), "error")
-        appuifw.app.exit_key_handler = old
-        appuifw.app.title = u"RetroStore: " + self.flt
+            self.status = u"Failed: " + to_u(str(sys.exc_info()[1]))[:30]
+        self.dl = None
         self.busy = 0
+        appuifw.app.exit_key_handler = old
+        if self.mode == "page":
+            self.redraw_page()
+        if ok and appuifw.query(u"Downloaded. Install " + to_u(e.name) + u" now?", "query"):
+            self.install(path)
 
     def install(self, path):
         try:

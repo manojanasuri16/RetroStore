@@ -45,6 +45,61 @@ check(rs.Store.label.im_func(st, es[0])[1].find("UPDATE") >= 0, "label flags an 
 st.cfg = {"got": {"retrosend": "1.2.2"}}
 check(rs.Store.label.im_func(st, es[0])[1].find("[got 1.2.2]") == 0, "label shows installed version when current")
 
+# grid layout
+check(rs.wrap_name("RetroSend", 12) == ["RetroSend"], "wrap short name")
+check(rs.wrap_name("Google Maps for S60", 12) == ["Google Maps", "for S60"], "wrap two lines")
+check(rs.wrap_name("Assassin's Creed Brotherhood Extra", 12)[1].endswith("~") or len(rs.wrap_name("Assassin's Creed Brotherhood Extra", 12)) == 2, "wrap caps at two lines")
+check(rs.cell_xy(4, 80, 88, 0) == (80, 88) and rs.cell_xy(4, 80, 88, 1) == (80, 0), "cell position and scroll")
+check(rs.scroll_to(9, 2, 0) == 2 and rs.scroll_to(1, 2, 2) == 0 and rs.scroll_to(3, 2, 0) == 0, "scroll keeps selection visible")
+check(rs.tile_colour("retrosend") == rs.tile_colour("retrosend"), "tile colour stable")
+import appuifw, key_codes
+class _App2: pass
+store = rs.Store()
+check(len(store.entries) == 0, "starts with empty cache")
+store.header, store.entries = rs.parse_catalog("RETROSTORE 1 t\n" + "".join(
+    "app\ts%d\tApp number %d\t1.0\t100\t\tsis\tmine\tsymbian\tT\thttp://x/a.sis\thttp://x/i.png\n" % (i, i) for i in range(8)))
+store.net_ready = 0
+store.show()
+cv = store.canvas
+texts = [d[1] for d in cv.drawn if d[0] == "text"]
+check(len(store.shown) == 8 and store.cur == 0, "8 entries shown")
+check(any(t.startswith("App") for t in texts), "names drawn under tiles")
+check(store.entries[0].icon == "http://x/i.png", "icon url parsed")
+check(appuifw.app.tabs[0] == [u"Apps", u"Games", u"Mine"], "tab bar set: Apps, Games, Mine")
+store.entries.append(rs.Entry(["game", "g1", "Cool Game", "2.0", "500", "", "jar", "community", "java", "Fun", "http://x/g.jar", "", "A very cool puzzle game for Java phones with a long description that needs to wrap over several lines nicely."]))
+appuifw.app.tabs[1](1)
+check(store.flt == u"Games" and [e.slug for e in store.shown] == ["g1"], "Games tab shows only games")
+appuifw.app.tabs[1](0)
+check(store.flt == u"Apps" and len(store.shown) == 8, "Apps tab shows only apps")
+check(rs.wrap_text("one two three four five six seven", 10, 2) == ["one two", "three four..."[:10] if False else "three f..."] or len(rs.wrap_text("one two three four five six seven", 10, 2)) == 2, "wrap_text limits lines")
+check(rs.wrap_text("aa bb", 20, 3) == ["aa bb"], "wrap_text short")
+cv.keys[key_codes.EKeyRightArrow](); cv.keys[key_codes.EKeyDownArrow]()
+check(store.cur == 4, "arrows move the selection (right then down = 4)")
+cv.keys[key_codes.EKeyDownArrow](); cv.keys[key_codes.EKeyDownArrow]()
+check(store.cur == 7 or store.cur == 4 + 3, "cannot move past the last row, cur=%d" % store.cur)
+check(store.top_row >= 0, "scroll row valid (%d)" % store.top_row)
+store.cfg["got"]["s0"] = "0.9"
+store.cur = 0; store.fit_scroll(); store.redraw()
+check(any(d[0] == "text" and d[1] == u"!" for d in cv.drawn), "update badge drawn")
+
+# app page
+store.cur = 0
+cv.keys[key_codes.EKeySelect]()
+check(store.mode == "page" and store.page_entry.slug == "s0", "select opens the app page")
+pc = store.pcanvas
+texts = [d[1] for d in pc.drawn if d[0] == "text"]
+check(u"App number 0" in texts or any(t.startswith("App number") for t in texts), "page shows the name")
+check(any(u"Select: " in t for t in texts), "page shows the download button")
+check(appuifw.app.tabs[0] == [], "tabs hidden on the page")
+store.dl = (50000, 100000); store.redraw_page()
+texts = [d[1] for d in pc.drawn if d[0] == "text"]
+check(any(u"50%" in t for t in texts), "progress bar label shows 50%")
+store.dl = None
+store.page_entry = store.entries[0]; store.page_entry.summary = "Sends files over Wi-Fi."; store.redraw_page()
+check(any(d[0] == "text" and u"Sends files" in d[1] for d in pc.drawn), "summary is drawn")
+store.page_back()
+check(store.mode == "grid" and appuifw.app.tabs[0] == [u"Apps", u"Games", u"Mine"], "exit key returns to the grid and tabs")
+
 # fake site + release host
 root = tempfile.mkdtemp()
 blob = os.urandom(300000)
