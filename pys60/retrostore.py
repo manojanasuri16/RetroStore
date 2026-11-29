@@ -1,4 +1,4 @@
-# RetroStore 0.5.1: an app store for the RetroArchive catalogue, for S60 3rd
+# RetroStore 0.6.0: an app store for the RetroArchive catalogue, for S60 3rd
 # Edition phones (FP1 and FP2) with Python for S60 1.4.5 (Python 2.2).
 # Fetches catalog.txt from a RetroStore relay over plain HTTP (old Symbian TLS
 # cannot talk to today's HTTPS servers), downloads the chosen .sis/.sisx/.jar
@@ -12,7 +12,7 @@ import appuifw
 import graphics
 import key_codes
 
-VERSION = u"0.5.1"
+VERSION = u"0.6.0"
 # The relay is a small HTTP server (relay/relay.py). Change it in the app with
 # Options > Server address, or here for a new default.
 DEFAULT_SERVER = "http://192.168.1.10:1750/"   # test relay on the owner's PC
@@ -630,21 +630,22 @@ class Store:
         if self.canvas is None:
             self.canvas = appuifw.Canvas(redraw_callback=self.redraw)
             c = self.canvas
-            # like RetroTele: left/right switch tabs, up/down step through the items;
-            # the keypad keys 2/4/6/8 move around the grid in two dimensions
-            c.bind(key_codes.EKeyUpArrow, lambda self=self: self.step(-1))
-            c.bind(key_codes.EKeyDownArrow, lambda self=self: self.step(1))
-            c.bind(key_codes.EKeyLeftArrow, lambda self=self: self.next_tab(-1))
-            c.bind(key_codes.EKeyRightArrow, lambda self=self: self.next_tab(1))
+            # d-pad and keypad 2/4/6/8 move around the grid in two dimensions; going
+            # past the left or right edge moves to the neighbouring tab, and the
+            # keys 1 and 3 switch tabs from anywhere
+            c.bind(key_codes.EKeyUpArrow, lambda self=self: self.nav("up"))
+            c.bind(key_codes.EKeyDownArrow, lambda self=self: self.nav("down"))
+            c.bind(key_codes.EKeyLeftArrow, lambda self=self: self.nav("left"))
+            c.bind(key_codes.EKeyRightArrow, lambda self=self: self.nav("right"))
             c.bind(key_codes.EKeySelect, self.opened)
-            try:
-                c.bind(key_codes.EKey5, self.opened)
-                c.bind(key_codes.EKey2, lambda self=self: self.move(-COLS))  # keypad: 2D
-                c.bind(key_codes.EKey8, lambda self=self: self.move(COLS))
-                c.bind(key_codes.EKey4, lambda self=self: self.move(-1))
-                c.bind(key_codes.EKey6, lambda self=self: self.move(1))
-            except:
-                pass
+            for code, name in [(key_codes.EKey2, "up"), (key_codes.EKey8, "down"),
+                               (key_codes.EKey4, "left"), (key_codes.EKey6, "right"),
+                               (key_codes.EKey5, "select"), (key_codes.EKey1, "prevtab"),
+                               (key_codes.EKey3, "nexttab")]:
+                try:
+                    c.bind(code, lambda self=self, name=name: self.nav(name))
+                except:
+                    pass
         self.set_grid_ui()
         self.fit_scroll()
         self.redraw()
@@ -676,14 +677,36 @@ class Store:
         self.top_row = 0
         self.show()
 
-    def step(self, d):
-        """Up/down: previous or next item, wrapping at the ends."""
-        n = len(self.shown)
-        if self.mode != "grid" or not n:
+    def nav(self, k):
+        """One key press on the grid."""
+        if self.mode != "grid":
             return
-        self.cur = (self.cur + d) % n
-        self.fit_scroll()
-        self.redraw()
+        n = len(self.shown)
+        if k == "prevtab":
+            self.next_tab(-1)
+        elif k == "nexttab":
+            self.next_tab(1)
+        elif k == "select":
+            self.opened()
+        elif k == "left":
+            if n and self.cur % COLS > 0:
+                self.move(-1)
+            else:
+                self.next_tab(-1)
+        elif k == "right":
+            if n and self.cur % COLS < COLS - 1 and self.cur + 1 < n:
+                self.move(1)
+            else:
+                self.next_tab(1)
+        elif k == "up":
+            self.move(-COLS)
+        elif k == "down":
+            if n and self.cur + COLS >= n and self.cur / COLS < (n - 1) / COLS:
+                self.cur = n - 1     # a shorter last row: land on its last icon
+                self.fit_scroll()
+                self.redraw()
+            else:
+                self.move(COLS)
 
     def move(self, d):
         if self.mode != "grid":
@@ -796,7 +819,7 @@ class Store:
             c.text((8, h - 8), n, fill=0xFFFFFF, font=fnt("smallb"))
             c.text((8 + nw + 8, h - 8), fit_px(c, to_u(e.tagline), "small", w - 24 - nw), fill=C_TABOFF, font=fnt("small"))
         else:
-            c.text((8, h - 8), u"Left/right: tabs   Up/down: apps", fill=C_TABOFF, font=fnt("small"))
+            c.text((8, h - 8), u"Arrows: move   1 / 3: change tab", fill=C_TABOFF, font=fnt("small"))
 
     def draw_tabs(self, c, w):
         """Blue tab bar like RetroTele's: the open tab is white with an underline."""
