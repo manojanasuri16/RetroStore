@@ -1,8 +1,10 @@
-# RetroStore 0.6.0: an app store for the RetroArchive catalogue, for S60 3rd
+# RetroStore 0.7.0: an app store for the RetroArchive catalogue, for S60 3rd
 # Edition phones (FP1 and FP2) with Python for S60 1.4.5 (Python 2.2).
-# Fetches catalog.txt from a RetroStore relay over plain HTTP (old Symbian TLS
-# cannot talk to today's HTTPS servers), downloads the chosen .sis/.sisx/.jar
-# to the memory card and hands it to the phone's installer.
+# Fetches catalog.txt and the chosen .sis/.sisx/.jar straight from GitHub over
+# HTTPS with the bundled native module retrotls.pyd (BearSSL, TLS 1.2), or,
+# when that is missing or Options > Connection says Relay, through a RetroStore
+# relay over plain HTTP. Downloads go to the memory card and are handed to the
+# phone's installer.
 # Python 2.2: no sets, no sorted(), no enumerate(), no step slices, ASCII only.
 import sys
 import os
@@ -12,10 +14,11 @@ import appuifw
 import graphics
 import key_codes
 
-VERSION = u"0.6.0"
+VERSION = u"0.7.0"
 # The relay is a small HTTP server (relay/relay.py). Change it in the app with
 # Options > Server address, or here for a new default.
 DEFAULT_SERVER = "http://192.168.1.10:1750/"   # test relay on the owner's PC
+CATALOG_URL = "https://manojanasuri16.github.io/RetroArchive/catalog.txt"
 CFG_DIR = "C:\\Data\\retrostore\\"
 ICON_DIR = CFG_DIR + "icons\\"
 ICON = 44
@@ -53,6 +56,18 @@ FALLBACK = {"title": "title", "name": "title", "text": "normal", "small": "dense
             "smallb": "dense", "tab": "dense"}
 _font_ok = [None]
 TABS = [u"Apps", u"Games", u"Mine"]
+
+
+# Native HTTPS module (retrotls.pyd in \\sys\\bin). None = relay only.
+retrotls = None
+try:
+    import retrotls
+except:
+    try:
+        import imp
+        retrotls = imp.load_dynamic("retrotls", "retrotls.pyd")
+    except:
+        retrotls = None
 
 
 def to_u(s):
@@ -441,6 +456,57 @@ def download_to(url, path, progress=None, cancelled=None):
     return n
 
 
+def tls_download(url, path, progress=None, cancelled=None, iap=None, rt=None):
+    """Downloads https url to path with retrotls, polling its status. Returns the
+    size. Raises Cancelled, or IOError with RetroTLS's message on any error."""
+    if rt is None:
+        rt = retrotls
+    log("GET (tls) " + url)
+    if iap:
+        h = rt.start(url, path, iap)
+    else:
+        h = rt.start(url, path)
+    try:
+        while 1:
+            st = rt.status(h)
+            if st[0] >= rt.DONE:
+                break
+            if cancelled and cancelled():
+                rt.cancel(h)
+            if progress and st[0] == rt.BODY:
+                progress(st[1], st[2])
+            e32.ao_sleep(0.2)
+        info = rt.info(h)
+    finally:
+        rt.close(h)
+    err = info[0]
+    log("tls: " + str(info[4]) + " (err %d, detail %d, http %d)" % (err, info[1], info[2]))
+    if err == rt.E_CANCEL or st[0] == rt.CANCELLED:
+        raise Cancelled()
+    if err != 0:
+        raise IOError(str(info[4]))
+    n = st[1]
+    try:
+        n = os.path.getsize(path)
+    except:
+        pass
+    if progress:
+        progress(n, n)
+    return n
+
+
+def tls_fetch_text(url, path, iap=None, rt=None):
+    tls_download(url, path, None, None, iap, rt)
+    f = open(path, "r")
+    t = f.read()
+    f.close()
+    try:
+        os.remove(path)
+    except:
+        pass
+    return t
+
+
 def safe_name(e):
     n = ""
     for ch in e.name + " " + e.version:
@@ -474,7 +540,7 @@ def install_dir():
 # ---- settings -----------------------------------------------------------
 
 def load_cfg():
-    cfg = {"server": DEFAULT_SERVER, "apid": None, "got": {}}
+    cfg = {"server": DEFAULT_SERVER, "apid": None, "got": {}, "conn": "direct"}
     try:
         f = open(CFG_DIR + "retrostore.cfg", "r")
         for ln in f.read().split("\n"):
@@ -484,6 +550,8 @@ def load_cfg():
             k, v = ln[:i], ln[i + 1:].strip()
             if k == "srv" and v:
                 cfg["server"] = v
+            elif k == "conn" and v in ["direct", "relay"]:
+                cfg["conn"] = v
             elif k == "apid":
                 try:
                     cfg["apid"] = int(v)
@@ -505,6 +573,7 @@ def save_cfg(cfg):
             os.makedirs(CFG_DIR)
         f = open(CFG_DIR + "retrostore.cfg", "w")
         f.write("srv=" + cfg["server"] + "\n")
+        f.write("conn=" + cfg.get("conn", "direct") + "\n")
         if cfg["apid"] is not None:
             f.write("apid=" + str(cfg["apid"]) + "\n")
         for k in cfg["got"].keys():
@@ -569,6 +638,29 @@ class Store:
         if s[-1:] != "/":
             s = s + "/"
         return s
+
+    def direct(self):
+        """1 when downloads go straight to GitHub over HTTPS (retrotls)."""
+        return retrotls is not None and self.cfg.get("conn", "direct") == "direct"
+
+    def get_file(self, url, path, progress=None, cancelled=None):
+        if self.direct():
+            return tls_download(url, path, progress, cancelled, self.cfg["apid"])
+        return download_to(self.server() + "get?u=" + quote(url), path, progress, cancelled)
+
+    def set_conn(self):
+        if retrotls is None:
+            appuifw.note(u"retrotls.pyd is not installed, so only the relay works.", "info")
+            self.cfg["conn"] = "relay"
+            save_cfg(self.cfg)
+            return
+        i = appuifw.popup_menu([u"Direct HTTPS (default)", u"Relay"], u"Connection")
+        if i is None:
+            return
+        self.cfg["conn"] = ["direct", "relay"][i]
+        save_cfg(self.cfg)
+        if i == 1 and self.cfg["server"].find(".invalid") >= 0:
+            self.set_server()
 
     def setup_ap(self, force=0):
         if force or self.cfg["apid"] is None:
@@ -659,6 +751,7 @@ class Store:
         a.title = u"RetroStore"
         a.exit_key_handler = self.quit
         menu = [(u"Refresh catalogue", self.refresh),
+                (u"Connection", self.set_conn),
                 (u"Server address", self.set_server),
                 (u"Wi-Fi / access point", self.change_ap),
                 (u"About", self.about),
@@ -893,7 +986,7 @@ class Store:
                 try:
                     if not os.path.exists(ICON_DIR):
                         os.makedirs(ICON_DIR)
-                    download_to(self.server() + "get?u=" + quote(e.icon), self.icon_path(e))
+                    self.get_file(e.icon, self.icon_path(e))
                     self.load_icon(e)
                 except:
                     log("icon fetch " + e.slug + ": " + str(sys.exc_info()[1]))
@@ -1040,7 +1133,7 @@ class Store:
     def refresh(self):
         if self.busy:
             return
-        if self.cfg["server"].find(".invalid") >= 0:
+        if not self.direct() and self.cfg["server"].find(".invalid") >= 0:
             self.set_server()
             if self.cfg["server"].find(".invalid") >= 0:
                 return
@@ -1050,9 +1143,15 @@ class Store:
         self.loading = 1
         if self.mode == "grid":
             self.redraw()
-        log("refresh from " + self.server())
         try:
-            text = fetch_text(self.server() + "catalog.txt")
+            if self.direct():
+                log("refresh from " + CATALOG_URL)
+                if not os.path.exists(CFG_DIR):
+                    os.makedirs(CFG_DIR)
+                text = tls_fetch_text(CATALOG_URL, CFG_DIR + "catalog.new", self.cfg["apid"])
+            else:
+                log("refresh from " + self.server())
+                text = fetch_text(self.server() + "catalog.txt")
             self.header, self.entries = parse_catalog(text)
             self.net_ready = 1
             try:
@@ -1072,8 +1171,11 @@ class Store:
             log("refresh: " + str(sys.exc_info()[1]))
             self.loading = 0
             self.show()
+            hint = u". Check Options > Server address."
+            if self.direct():
+                hint = u""
             appuifw.note(u"Cannot load the catalogue: " + to_u(str(sys.exc_info()[1])) +
-                         u". Check Options > Server address.", "error")
+                         hint, "error")
         self.busy = 0
 
     def check_self_update(self):
@@ -1128,8 +1230,7 @@ class Store:
 
         ok = 0
         try:
-            url = self.server() + "get?u=" + quote(e.url)
-            n = download_to(url, path, progress, lambda: self.cancel)
+            n = self.get_file(e.url, path, progress, lambda: self.cancel)
             if e.size and n != e.size:
                 try:
                     os.remove(path)
@@ -1144,7 +1245,10 @@ class Store:
             self.status = u"Cancelled."
         except:
             log("download: " + str(sys.exc_info()[1]))
-            self.status = u"Failed: " + to_u(str(sys.exc_info()[1]))[:30]
+            msg = to_u(str(sys.exc_info()[1]))
+            self.status = u"Failed: " + msg[:30]
+            if self.direct():
+                appuifw.note(u"Download failed: " + msg, "error")
         self.dl = None
         self.busy = 0
         appuifw.app.exit_key_handler = old
@@ -1196,10 +1300,19 @@ class Store:
             save_cfg(self.cfg)
 
     def about(self):
-        appuifw.note(u"RetroStore " + VERSION + u"\nCatalogue from RetroArchive.\n"
-                     u"Server: " + to_u(self.server()), "info")
+        if self.direct():
+            how = u"Direct HTTPS (RetroTLS, BearSSL)"
+        else:
+            how = u"Relay: " + to_u(self.server())
+        appuifw.note(u"RetroStore " + VERSION + u"\nCatalogue from RetroArchive.\n" + how, "info")
 
     def quit(self):
+        self.cancel = 1
+        try:
+            if retrotls is not None:
+                retrotls.shutdown()
+        except:
+            log("retrotls shutdown: " + str(sys.exc_info()[1]))
         self.lock.signal()
 
     def run(self):

@@ -24,9 +24,15 @@ python3 tools/check_ints.py retrostore.py launcher.py
 rm -rf build/app && mkdir -p build/app
 cp launcher.py build/app/default.py
 cp retrostore.py build/app/rstore_app.py
+# Native HTTPS module (RetroTLS, FP1-linked so it runs on FP1 and FP2) -> \sys\bin\retrotls.pyd
+RTLS=../../retrotls/dist/retrotls.pyd
+[ -f "$RTLS" ] || { echo "missing $RTLS (build retrotls first)"; exit 1; }
+mkdir -p build/app/root/sys/bin
+cp "$RTLS" build/app/root/sys/bin/retrotls.pyd
+echo "including retrotls.pyd ($(wc -c < "$RTLS") bytes)"
 $PY $ENS py2sis --uid=0xE7A3D5CE --appname=RetroStore --version=$VERSION \
   --caption=RetroStore --shortcaption=RetroStore --vendor=RetroStore --icon=icon.svg \
-  --caps=NetworkServices+LocalServices --heapsize=4k,4M --drive=C \
+  --caps=NetworkServices+LocalServices --heapsize=4k,4M --drive=C --extrasdir=root \
   --cert=cert/retrostore_cert.pem --privkey=cert/retrostore_key.pem \
   build/app dist/RetroStore.sis </dev/null >build/py2sis.log 2>&1 || { cat build/py2sis.log; exit 1; }
 grep -i warn build/py2sis.log || true

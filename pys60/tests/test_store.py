@@ -164,4 +164,70 @@ try:
         check(1, "cancel stops the download")
 finally:
     relay.terminate(); site.shutdown()
+
+# direct HTTPS path with a fake retrotls module (the real pyd only loads on the phone)
+check(rs.retrotls is None, "no retrotls on the PC: relay path is used")
+class FakeTLS:
+    QUEUED, CONNECTING, TLS, WAITING, BODY, DONE, FAILED, CANCELLED = range(8)
+    E_TLS = -4; E_CANCEL = -10
+    def __init__(self, files):
+        self.files = files; self.jobs = {}; self.n = 0; self.calls = []; self.down = 0
+    def start(self, url, path, iap=None):
+        self.calls.append((url, path, iap)); self.n += 1
+        self.jobs[self.n] = {"url": url, "path": path, "polls": 0, "state": 1, "done": 0, "cancel": 0}
+        return self.n
+    def status(self, h):
+        j = self.jobs[h]; data = self.files.get(j["url"])
+        if j["state"] < 5:
+            j["polls"] += 1
+            if j["cancel"]:
+                j["state"] = 7
+            elif data is None:
+                j["state"] = 6
+            elif j["polls"] >= 4:
+                open(j["path"], "wb").write(data); j["state"] = 5; j["done"] = len(data)
+            else:
+                j["state"] = 4; j["done"] = len(data) * j["polls"] // 4
+        total = -1
+        if data is not None: total = len(data)
+        return (j["state"], j["done"], total, 0)
+    def info(self, h):
+        j = self.jobs[h]
+        if j["state"] == 5: return (0, 0, 200, 1, "OK", "github.com")
+        if j["state"] == 7: return (-10, 0, 0, 0, "cancelled", "github.com")
+        return (-4, 62, 0, 0, "TLS error 62 X509_NOT_TRUSTED (unknown root certificate) [x]", "x")
+    def cancel(self, h): self.jobs[h]["cancel"] = 1
+    def close(self, h): del self.jobs[h]
+    def shutdown(self): self.down = 1
+blob2 = os.urandom(50000)
+fake = FakeTLS({rs.CATALOG_URL: cat, "https://github.com/a/b/releases/download/v1/app.sis": blob2})
+rs.retrotls = fake
+store.cfg["apid"] = 7
+store.cfg["conn"] = "direct"
+check(store.direct(), "direct mode when retrotls loads and Connection = Direct")
+t = rs.tls_fetch_text(rs.CATALOG_URL, os.path.join(root, "cat.new"), 7)
+check(t == cat and fake.calls[-1][2] == 7 and not os.path.exists(os.path.join(root, "cat.new")),
+      "catalogue fetched directly, access point id passed, temp file removed")
+seen = []
+out = os.path.join(root, "direct.sis")
+n = store.get_file("https://github.com/a/b/releases/download/v1/app.sis", out, lambda d, t: seen.append((d, t)))
+check(n == len(blob2) and open(out, "rb").read() == blob2 and fake.calls[-1][0].startswith("https://github.com/"),
+      "direct download from the https URL, byte-identical")
+check(len(seen) >= 3 and seen[-1] == (len(blob2), len(blob2)), "progress polled from status()")
+try:
+    rs.tls_download("https://bad.example/", out + "x", None, None, 7); check(0, "tls error raises")
+except IOError:
+    check(str(sys.exc_info()[1]).find("X509_NOT_TRUSTED") >= 0, "TLS error raises IOError with RetroTLS's message")
+try:
+    rs.tls_download("https://github.com/a/b/releases/download/v1/app.sis", out + "c", None, lambda: 1, 7); check(0, "tls cancel")
+except rs.Cancelled:
+    check(1, "cancel calls retrotls.cancel and raises Cancelled")
+check(len(fake.jobs) == 0, "every handle closed")
+store.cfg["conn"] = "relay"
+check(not store.direct(), "Connection = Relay uses the relay even with retrotls")
+store.cfg["conn"] = "direct"
+store.quit()
+check(fake.down == 1, "quit calls retrotls.shutdown()")
+rs.retrotls = None
+check(not store.direct(), "no retrotls: falls back to the relay")
 sys.exit(1 if fails else 0)
