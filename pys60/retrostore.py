@@ -1,4 +1,4 @@
-# RetroStore 0.4.2: an app store for the RetroArchive catalogue, for S60 3rd
+# RetroStore 0.5.0: an app store for the RetroArchive catalogue, for S60 3rd
 # Edition phones (FP1 and FP2) with Python for S60 1.4.5 (Python 2.2).
 # Fetches catalog.txt from a RetroStore relay over plain HTTP (old Symbian TLS
 # cannot talk to today's HTTPS servers), downloads the chosen .sis/.sisx/.jar
@@ -12,24 +12,46 @@ import appuifw
 import graphics
 import key_codes
 
-VERSION = u"0.4.2"
+VERSION = u"0.5.0"
 # The relay is a small HTTP server (relay/relay.py). Change it in the app with
 # Options > Server address, or here for a new default.
 DEFAULT_SERVER = "http://192.168.1.10:1750/"   # test relay on the owner's PC
 CFG_DIR = "C:\\Data\\retrostore\\"
 ICON_DIR = CFG_DIR + "icons\\"
-ICON = 48
-CELL_H = 88
-TABS_H = 26
-C_TAB = 0x2D4F7C
+ICON = 44
+CELL_H = 80
+TABS_H = 28
+INFO_H = 22
 COLS = 3
 # RetroArchive colours
 C_BG = 0xE5D3AE
+C_CARD = 0xFBF3E2
 C_INK = 0x111111
 C_SEL = 0x78A2D6
 C_RED = 0xD65A5A
-C_GREY = 0x555555
+C_GREEN = 0x3A8A3A
+C_GREY = 0x6B6150
+C_TAB = 0x2D4F7C
+C_TABOFF = 0xB8C8E0
 TILE_COL = [0xD65A5A, 0x78A2D6, 0x6B8E5A, 0xC9A04A, 0x8A6FB0, 0x4F8A8B]
+try:
+    _AA = graphics.FONT_ANTIALIAS
+    _BOLD = graphics.FONT_BOLD
+except:
+    _AA = 0
+    _BOLD = 0
+# scalable fonts need S60 3rd FP1+; older/odd firmware falls back to the named ones
+FONTS = {
+    "title": (None, 18, _BOLD | _AA),
+    "name": (None, 15, _BOLD | _AA),
+    "text": (None, 14, _AA),
+    "small": (None, 12, _AA),
+    "smallb": (None, 12, _BOLD | _AA),
+    "tab": (None, 13, _BOLD | _AA),
+}
+FALLBACK = {"title": "title", "name": "title", "text": "normal", "small": "dense",
+            "smallb": "dense", "tab": "dense"}
+_font_ok = [None]
 TABS = [u"Apps", u"Games", u"Mine"]
 
 
@@ -155,6 +177,78 @@ def matches(e, flt):
     if flt == u"Mine":
         return e.source == "mine"
     return 1
+
+
+def fnt(name):
+    if _font_ok[0] == 0:
+        return FALLBACK[name]
+    return FONTS[name]
+
+
+def check_fonts(c):
+    if _font_ok[0] is not None:
+        return
+    try:
+        c.text((0, 10), u"x", fill=0, font=FONTS["text"])
+        c.measure_text(u"x", font=FONTS["text"])
+        _font_ok[0] = 1
+    except:
+        _font_ok[0] = 0
+
+
+def tw(c, text, f):
+    """Width of text in pixels (measured when the phone can, else estimated)."""
+    try:
+        return c.measure_text(text, font=fnt(f))[1]
+    except:
+        return len(text) * 7
+
+
+def wrap_px(c, text, f, maxw, maxlines):
+    """Greedy word wrap by pixel width, at most maxlines lines, ending in '...'."""
+    lines = []
+    cur = u""
+    for w in text.split(u" "):
+        if not w:
+            continue
+        t = w
+        if cur:
+            t = cur + u" " + w
+        if cur and tw(c, t, f) > maxw:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = t
+        while len(cur) > 1 and tw(c, cur, f) > maxw:
+            n = len(cur)
+            while n > 1 and tw(c, cur[:n], f) > maxw:
+                n = n - 1
+            lines.append(cur[:n])
+            cur = cur[n:]
+    if cur:
+        lines.append(cur)
+    if len(lines) > maxlines:
+        lines = lines[:maxlines]
+        last = lines[-1]
+        while len(last) > 1 and tw(c, last + u"...", f) > maxw:
+            last = last[:-1]
+        lines[-1] = last + u"..."
+    return lines
+
+
+def fit_px(c, text, f, maxw):
+    """text cut with '...' so it is at most maxw pixels wide."""
+    if tw(c, text, f) <= maxw:
+        return text
+    while len(text) > 1 and tw(c, text + u"...", f) > maxw:
+        text = text[:-1]
+    return text + u"..."
+
+
+def tile(c, x0, y0, x1, y1, fill, off=3):
+    """A box with a hard ink shadow, like the site's cards."""
+    c.rectangle((x0 + off, y0 + off, x1 + off, y1 + off), outline=C_INK, fill=C_INK)
+    c.rectangle((x0, y0, x1, y1), outline=C_INK, fill=fill, width=2)
 
 
 # ---- grid layout (pure functions, tested on the PC) ----------------------------
@@ -422,6 +516,10 @@ class Store:
         self.flt = TABS[0]
         self.mode = "grid"
         self.status = u""
+        self.toast = u""
+        self.toast_timer = None
+        self.loading = 0
+        self.boot_timer = None
         self.page_entry = None
         self.pcanvas = None
         self.dl = None
@@ -431,8 +529,16 @@ class Store:
         self.busy = 0
         self.lock = e32.Ao_lock()
         self.content = None
+        try:
+            appuifw.app.screen = "large"
+        except:
+            pass
         self.load_cached()
         self.show()
+        if not self.entries:
+            # first run: fetch the catalogue by itself instead of showing an empty screen
+            self.boot_timer = e32.Ao_timer()
+            self.boot_timer.after(0.6, self.refresh)
 
     def load_cached(self):
         try:
@@ -579,7 +685,8 @@ class Store:
 
     def fit_scroll(self):
         w, h = self.canvas.size
-        self.top_row = scroll_to(self.cur, max((h - TABS_H) / CELL_H, 1), self.top_row)
+        rows = max((h - TABS_H - INFO_H) / CELL_H, 1)
+        self.top_row = scroll_to(self.cur, rows, self.top_row)
 
     # ---- drawing
 
@@ -588,30 +695,35 @@ class Store:
             return self.icons[e.slug]
         return None
 
+    def draw_icon(self, c, e, x, y, size):
+        img = self.get_icon(e)
+        if img is not None:
+            c.rectangle((x + 3, y + 3, x + size + 3, y + size + 3), outline=C_INK, fill=C_INK)
+            c.blit(img, target=(x, y))
+            c.rectangle((x, y, x + size, y + size), outline=C_INK, width=2)
+        else:
+            tile(c, x, y, x + size, y + size, tile_colour(e.slug))
+            t = to_u(e.name[:1].upper())
+            c.text((x + (size - tw(c, t, "title")) / 2, y + size / 2 + 7), t, fill=0xFFFFFF, font=fnt("title"))
+
     def draw_cell(self, c, i, x, y, cw):
         e = self.shown[i]
         if i == self.cur:
-            c.rectangle((x + 2, y + 2, x + cw - 2, y + CELL_H - 2), outline=C_INK, fill=C_SEL, width=2)
-        ix = x + (cw - ICON) / 2
+            tile(c, x + 3, y + 1, x + cw - 6, y + CELL_H - 4, C_SEL, 3)
+        ix = x + (cw - ICON) / 2 - 1
         iy = y + 6
-        img = self.get_icon(e)
-        if img is not None:
-            c.blit(img, target=(ix, iy))
-        else:
-            c.rectangle((ix, iy, ix + ICON, iy + ICON), outline=C_INK, fill=tile_colour(e.slug), width=2)
-            c.text((ix + 15, iy + 33), to_u(e.name[:1].upper()), fill=0xFFFFFF, font="title")
+        self.draw_icon(c, e, ix, iy, ICON)
         got = self.cfg["got"].get(e.slug)
         if got:
             if newer(e.version, got):
-                c.rectangle((ix + ICON - 14, iy - 3, ix + ICON + 3, iy + 11), outline=C_INK, fill=C_RED, width=1)
-                c.text((ix + ICON - 11, iy + 8), u"!", fill=0xFFFFFF, font="dense")
+                c.rectangle((ix + ICON - 12, iy - 6, ix + ICON + 6, iy + 10), outline=C_INK, fill=C_RED, width=2)
+                c.text((ix + ICON - 7, iy + 6), u"!", fill=0xFFFFFF, font=fnt("smallb"))
             else:
-                c.rectangle((ix + ICON - 14, iy - 3, ix + ICON + 3, iy + 11), outline=C_INK, fill=0x3A8A3A, width=1)
-                c.text((ix + ICON - 12, iy + 8), u"v", fill=0xFFFFFF, font="dense")
-        lines = wrap_name(e.name, cw / 6 - 1)
-        ty = iy + ICON + 14
-        for ln in lines:
-            c.text((x + (cw - len(ln) * 6) / 2, ty), to_u(ln), fill=C_INK, font="dense")
+                c.rectangle((ix + ICON - 12, iy - 6, ix + ICON + 6, iy + 10), outline=C_INK, fill=C_GREEN, width=2)
+                c.text((ix + ICON - 8, iy + 6), u"v", fill=0xFFFFFF, font=fnt("smallb"))
+        ty = iy + ICON + 13
+        for ln in wrap_px(c, to_u(e.name), "small", cw - 12, 2):
+            c.text((x + (cw - tw(c, ln, "small")) / 2, ty), ln, fill=C_INK, font=fnt("small"))
             ty = ty + 12
 
     def redraw(self, rect=None):
@@ -619,47 +731,86 @@ class Store:
         if c is None:
             return
         w, h = c.size
+        check_fonts(c)
         c.clear(C_BG)
-        self.draw_tabs(c, w)
+        gh = h - TABS_H - INFO_H
         if not self.shown:
             if self.entries:
-                msg = u"Nothing in this filter"
+                msg = u"Nothing in this tab"
+                sub = u""
+            elif self.loading:
+                msg = u"Loading the catalogue..."
+                sub = u"One moment"
             else:
                 msg = u"No catalogue yet"
-            c.text((12, h / 2 - 6), msg, fill=C_INK, font="title")
-            c.text((12, h / 2 + 18), u"Options > Refresh catalogue", fill=C_GREY, font="dense")
+                sub = u"Options > Refresh catalogue"
+            c.text((14, TABS_H + gh / 2 - 4), msg, fill=C_INK, font=fnt("title"))
+            c.text((14, TABS_H + gh / 2 + 18), sub, fill=C_GREY, font=fnt("small"))
+        else:
+            cw = w / COLS
+            rows_vis = max(gh / CELL_H, 1)
+            first = self.top_row * COLS
+            last = first + (rows_vis + 1) * COLS
+            i = first
+            while i < len(self.shown) and i < last:
+                x, y = cell_xy(i, cw, CELL_H, self.top_row)
+                y = y + TABS_H
+                if y < h - INFO_H:
+                    self.draw_cell(c, i, x, y, cw)
+                i = i + 1
+            total_rows = (len(self.shown) + COLS - 1) / COLS
+            if total_rows > rows_vis:
+                bh = gh * rows_vis / total_rows
+                by = TABS_H + gh * self.top_row / total_rows
+                c.rectangle((w - 4, by, w - 1, by + bh), outline=C_INK, fill=C_INK)
+        self.draw_tabs(c, w)
+        self.draw_info(c, w, h)
+
+    def draw_info(self, c, w, h):
+        """Bottom strip: a short message, else the highlighted app's one-liner."""
+        y = h - INFO_H
+        if self.toast:
+            c.rectangle((0, y, w, h), outline=C_SEL, fill=C_SEL)
+            c.text((8, h - 8), fit_px(c, self.toast, "smallb", w - 16), fill=C_INK, font=fnt("smallb"))
             return
-        cw = w / COLS
-        rows_vis = max((h - TABS_H) / CELL_H, 1)
-        first = self.top_row * COLS
-        last = first + (rows_vis + 1) * COLS
-        i = first
-        while i < len(self.shown) and i < last:
-            x, y = cell_xy(i, cw, CELL_H, self.top_row)
-            y = y + TABS_H
-            if y < h:
-                self.draw_cell(c, i, x, y, cw)
-            i = i + 1
-        total_rows = (len(self.shown) + COLS - 1) / COLS
-        if total_rows > rows_vis:
-            bh = (h - TABS_H) * rows_vis / total_rows
-            by = TABS_H + (h - TABS_H) * self.top_row / total_rows
-            c.rectangle((w - 4, by, w - 1, by + bh), outline=C_INK, fill=C_INK)
+        c.rectangle((0, y, w, h), outline=C_INK, fill=C_INK)
+        if self.shown and self.cur < len(self.shown):
+            e = self.shown[self.cur]
+            n = to_u(e.name)
+            nw = tw(c, n, "smallb")
+            c.text((8, h - 8), n, fill=0xFFFFFF, font=fnt("smallb"))
+            c.text((8 + nw + 8, h - 8), fit_px(c, to_u(e.tagline), "small", w - 24 - nw), fill=C_TABOFF, font=fnt("small"))
+        else:
+            c.text((8, h - 8), u"Left/right: tabs   Up/down: apps", fill=C_TABOFF, font=fnt("small"))
 
     def draw_tabs(self, c, w):
         """Blue tab bar like RetroTele's: the open tab is white with an underline."""
         c.rectangle((0, 0, w, TABS_H), outline=C_TAB, fill=C_TAB)
-        tw = w / len(TABS)
+        tabw = w / len(TABS)
         i = 0
         for t in TABS:
-            x = i * tw
+            x = i * tabw
             if t == self.flt:
                 colour = 0xFFFFFF
-                c.rectangle((x + 6, TABS_H - 4, x + tw - 6, TABS_H - 1), outline=0xFFFFFF, fill=0xFFFFFF)
+                c.rectangle((x + 8, TABS_H - 5, x + tabw - 8, TABS_H - 2), outline=0xFFFFFF, fill=0xFFFFFF)
             else:
-                colour = 0xB8C8E0
-            c.text((x + (tw - len(t) * 7) / 2, 17), t, fill=colour, font="dense")
+                colour = C_TABOFF
+            c.text((x + (tabw - tw(c, t, "tab")) / 2, 18), t, fill=colour, font=fnt("tab"))
             i = i + 1
+
+    def show_toast(self, text, secs=2.5):
+        self.toast = text
+        if self.toast_timer is None:
+            self.toast_timer = e32.Ao_timer()
+        self.toast_timer.cancel()
+        self.toast_timer.after(secs, self.clear_toast)
+        if self.mode == "grid":
+            self.redraw()
+
+    def clear_toast(self):
+        self.toast = u""
+        if self.mode == "grid":
+            self.redraw()
 
     # ---- icons: cached on the phone, fetched one at a time when idle
 
@@ -770,59 +921,81 @@ class Store:
         if c is None or e is None:
             return
         w, h = c.size
+        check_fonts(c)
         c.clear(C_BG)
-        img = self.get_icon(e)
-        if img is not None:
-            c.blit(img, target=(10, 10))
+        # header band: kind on the left, who made it on the right
+        c.rectangle((0, 0, w, TABS_H), outline=C_TAB, fill=C_TAB)
+        if e.kind == "game":
+            kind = u"GAME"
         else:
-            c.rectangle((10, 10, 10 + ICON, 10 + ICON), outline=C_INK, fill=tile_colour(e.slug), width=2)
-            c.text((25, 43), to_u(e.name[:1].upper()), fill=0xFFFFFF, font="title")
-        y = 28
-        for ln in wrap_name(e.name, (w - 76) / 9):
-            c.text((68, y), to_u(ln), fill=C_INK, font="title")
+            kind = u"APP"
+        c.text((10, 18), kind, fill=0xFFFFFF, font=fnt("tab"))
+        if e.source == "mine":
+            who = u"MINE"
+        else:
+            who = u"3RD PARTY"
+        c.text((w - 10 - tw(c, who, "tab"), 18), who, fill=C_TABOFF, font=fnt("tab"))
+        # hero: icon, name, version / type / size
+        self.draw_icon(c, e, 12, 40, ICON + 8)
+        y = 58
+        for ln in wrap_px(c, to_u(e.name), "title", w - 100, 2):
+            c.text((82, y), ln, fill=C_INK, font=fnt("title"))
+            y = y + 21
+        meta = u""
+        if e.version:
+            meta = u"v" + to_u(e.version) + u"   "
+        meta = meta + to_u(e.ext).upper() + u"   " + human(e.size)
+        c.text((82, 40 + ICON + 8 - 2), fit_px(c, meta, "small", w - 92), fill=C_GREY, font=fnt("small"))
+        # summary card
+        top = 110
+        bot = h - 66
+        tile(c, 10, top, w - 14, bot, C_CARD, 3)
+        lines = max((bot - top - 14) / 17, 1)
+        y = top + 20
+        for ln in wrap_px(c, to_u(e.summary), "text", w - 46, lines):
+            c.text((18, y), ln, fill=C_INK, font=fnt("text"))
             y = y + 17
-        info = e.version
-        if info:
-            info = "v" + info + "   "
-        info = info + e.ext.upper() + "   " + str(human(e.size))
-        c.text((68, 64), to_u(info), fill=C_GREY, font="dense")
-        c.rectangle((10, 74, w - 10, 76), outline=C_INK, fill=C_INK)
-        y = 94
-        for ln in wrap_text(e.summary, (w - 20) / 6, 8):
-            c.text((10, y), to_u(ln), fill=C_INK, font="dense")
-            y = y + 14
-        if e.source != "mine":
-            c.text((10, y + 4), u"3rd party: rights belong to its owners", fill=C_RED, font="dense")
+        # status line
         got = self.cfg["got"].get(e.slug)
-        yb = h - 66
-        if got:
-            if newer(e.version, got):
-                c.text((10, yb), u"Update available (you have " + to_u(got) + u")", fill=C_RED, font="dense")
-            else:
-                c.text((10, yb), u"Downloaded v" + to_u(got), fill=0x3A8A3A, font="dense")
+        msg = u""
+        col = C_GREY
+        if self.dl is not None:
+            msg = u"Exit key: cancel"
+        elif self.status:
+            msg = self.status
+            col = C_INK
+        elif got and newer(e.version, got):
+            msg = u"Update available (you have " + to_u(got) + u")"
+            col = C_RED
+        elif got:
+            msg = u"Downloaded v" + to_u(got)
+            col = C_GREEN
+        elif e.source != "mine":
+            msg = u"3rd party: rights belong to owners"
+        c.text((12, h - 50), fit_px(c, msg, "smallb", w - 24), fill=col, font=fnt("smallb"))
+        # button, or the progress bar while downloading
+        y0 = h - 42
+        y1 = h - 10
         if self.dl is not None:
             done, total = self.dl
-            c.rectangle((10, h - 52, w - 10, h - 34), outline=C_INK, fill=0xFFFFFF, width=2)
+            tile(c, 12, y0, w - 16, y1, 0xFFFFFF, 3)
             if total > 0:
-                fw = (w - 24) * done / total
+                fw = (w - 32 - 6) * done / total
                 if fw > 0:
-                    c.rectangle((12, h - 50, 12 + fw, h - 36), outline=C_SEL, fill=C_SEL)
-                label = u"%d%%  %s of %s" % (done * 100 / total, human(done), human(total))
+                    c.rectangle((15, y0 + 3, 15 + fw, y1 - 3), outline=C_SEL, fill=C_SEL)
+                label = u"%d%%   %s of %s" % (done * 100 / total, human(done), human(total))
             else:
                 label = human(done)
-            c.text((14, h - 39), label, fill=C_INK, font="dense")
-            c.text((10, h - 20), u"Exit key: cancel", fill=C_GREY, font="dense")
+            c.text(((w - 4 - tw(c, label, "smallb")) / 2, y0 + 20), label, fill=C_INK, font=fnt("smallb"))
         else:
-            if self.status:
-                c.text((10, h - 36), self.status, fill=C_INK, font="dense")
-            c.rectangle((10, h - 28, w - 10, h - 6), outline=C_INK, fill=C_SEL, width=2)
+            tile(c, 12, y0, w - 16, y1, C_SEL, 3)
             if got and newer(e.version, got):
-                btn = u"Select: Update"
+                btn = u"Update"
             elif got:
-                btn = u"Select: Download again"
+                btn = u"Download again"
             else:
-                btn = u"Select: Download and install"
-            c.text((18, h - 12), btn, fill=0xFFFFFF, font="dense")
+                btn = u"Download and install"
+            c.text(((w - 4 - tw(c, btn, "name")) / 2, y0 + 21), btn, fill=C_INK, font=fnt("name"))
 
     # ---- network actions
 
@@ -836,7 +1009,9 @@ class Store:
         if not self.setup_ap():
             return
         self.busy = 1
-        appuifw.app.title = u"Loading..."
+        self.loading = 1
+        if self.mode == "grid":
+            self.redraw()
         log("refresh from " + self.server())
         try:
             text = fetch_text(self.server() + "catalog.txt")
@@ -850,15 +1025,17 @@ class Store:
                 f.close()
             except:
                 log("cache catalogue: " + str(sys.exc_info()[1]))
+            self.loading = 0
             self.show()
             self.busy = 0
             self.check_self_update()
             return
         except:
             log("refresh: " + str(sys.exc_info()[1]))
+            self.loading = 0
+            self.show()
             appuifw.note(u"Cannot load the catalogue: " + to_u(str(sys.exc_info()[1])) +
                          u". Check Options > Server address.", "error")
-            appuifw.app.title = u"RetroStore"
         self.busy = 0
 
     def check_self_update(self):
@@ -870,7 +1047,15 @@ class Store:
                     self.open_page(e)
                     self.fetch(e)
                 return
-        appuifw.note(u"%d entries. RetroStore is up to date." % len(self.entries), "conf")
+        n = 0
+        for e in self.entries:
+            got = self.cfg["got"].get(e.slug)
+            if got and newer(e.version, got):
+                n = n + 1
+        msg = u"%d apps and games" % len(self.entries)
+        if n:
+            msg = msg + u", %d to update" % n
+        self.show_toast(msg)
 
     def stop(self):
         self.cancel = 1

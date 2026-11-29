@@ -102,7 +102,7 @@ check(store.mode == "page" and store.page_entry.slug == "s0", "select opens the 
 pc = store.pcanvas
 texts = [d[1] for d in pc.drawn if d[0] == "text"]
 check(u"App number 0" in texts or any(t.startswith("App number") for t in texts), "page shows the name")
-check(any(u"Select: " in t for t in texts), "page shows the download button")
+check(u"Update" in texts or u"Download and install" in texts, "page shows the action button")
 store.dl = (50000, 100000); store.redraw_page()
 texts = [d[1] for d in pc.drawn if d[0] == "text"]
 check(any(u"50%" in t for t in texts), "progress bar label shows 50%")
