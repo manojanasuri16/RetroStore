@@ -1,4 +1,4 @@
-# RetroStore 0.4.0: an app store for the RetroArchive catalogue, for S60 3rd
+# RetroStore 0.4.2: an app store for the RetroArchive catalogue, for S60 3rd
 # Edition phones (FP1 and FP2) with Python for S60 1.4.5 (Python 2.2).
 # Fetches catalog.txt from a RetroStore relay over plain HTTP (old Symbian TLS
 # cannot talk to today's HTTPS servers), downloads the chosen .sis/.sisx/.jar
@@ -12,7 +12,7 @@ import appuifw
 import graphics
 import key_codes
 
-VERSION = u"0.4.0"
+VERSION = u"0.4.2"
 # The relay is a small HTTP server (relay/relay.py). Change it in the app with
 # Options > Server address, or here for a new default.
 DEFAULT_SERVER = "http://192.168.1.10:1750/"   # test relay on the owner's PC
@@ -20,6 +20,8 @@ CFG_DIR = "C:\\Data\\retrostore\\"
 ICON_DIR = CFG_DIR + "icons\\"
 ICON = 48
 CELL_H = 88
+TABS_H = 26
+C_TAB = 0x2D4F7C
 COLS = 3
 # RetroArchive colours
 C_BG = 0xE5D3AE
@@ -507,14 +509,16 @@ class Store:
         if self.canvas is None:
             self.canvas = appuifw.Canvas(redraw_callback=self.redraw)
             c = self.canvas
-            c.bind(key_codes.EKeyUpArrow, lambda self=self: self.move(-COLS))
-            c.bind(key_codes.EKeyDownArrow, lambda self=self: self.move(COLS))
-            c.bind(key_codes.EKeyLeftArrow, lambda self=self: self.move(-1))
-            c.bind(key_codes.EKeyRightArrow, lambda self=self: self.move(1))
+            # like RetroTele: left/right switch tabs, up/down step through the items;
+            # the keypad keys 2/4/6/8 move around the grid in two dimensions
+            c.bind(key_codes.EKeyUpArrow, lambda self=self: self.step(-1))
+            c.bind(key_codes.EKeyDownArrow, lambda self=self: self.step(1))
+            c.bind(key_codes.EKeyLeftArrow, lambda self=self: self.next_tab(-1))
+            c.bind(key_codes.EKeyRightArrow, lambda self=self: self.next_tab(1))
             c.bind(key_codes.EKeySelect, self.opened)
             try:
                 c.bind(key_codes.EKey5, self.opened)
-                c.bind(key_codes.EKey2, lambda self=self: self.move(-COLS))
+                c.bind(key_codes.EKey2, lambda self=self: self.move(-COLS))  # keypad: 2D
                 c.bind(key_codes.EKey8, lambda self=self: self.move(COLS))
                 c.bind(key_codes.EKey4, lambda self=self: self.move(-1))
                 c.bind(key_codes.EKey6, lambda self=self: self.move(1))
@@ -537,16 +541,11 @@ class Store:
                 (u"Wi-Fi / access point", self.change_ap),
                 (u"About", self.about),
                 (u"Exit", self.quit)]
-        try:
-            a.set_tabs(TABS, self.tab_changed)
-            a.activate_tab(TABS.index(self.flt))
-        except:
-            # some FP1 firmwares give Python no tab bar: choose from the menu
-            self.tabs_ok = 0
-            a.title = u"RetroStore: " + self.flt
-            menu = [(u"Show: " + t, lambda self=self, t=t: self.tab_changed(TABS.index(t)))
-                    for t in TABS] + menu
         a.menu = menu
+
+    def next_tab(self, d):
+        i = (TABS.index(self.flt) + d) % len(TABS)
+        self.tab_changed(i)
 
     def tab_changed(self, i):
         if self.mode != "grid" or i < 0 or i >= len(TABS) or TABS[i] == self.flt:
@@ -555,6 +554,15 @@ class Store:
         self.cur = 0
         self.top_row = 0
         self.show()
+
+    def step(self, d):
+        """Up/down: previous or next item, wrapping at the ends."""
+        n = len(self.shown)
+        if self.mode != "grid" or not n:
+            return
+        self.cur = (self.cur + d) % n
+        self.fit_scroll()
+        self.redraw()
 
     def move(self, d):
         if self.mode != "grid":
@@ -571,7 +579,7 @@ class Store:
 
     def fit_scroll(self):
         w, h = self.canvas.size
-        self.top_row = scroll_to(self.cur, max(h / CELL_H, 1), self.top_row)
+        self.top_row = scroll_to(self.cur, max((h - TABS_H) / CELL_H, 1), self.top_row)
 
     # ---- drawing
 
@@ -612,6 +620,7 @@ class Store:
             return
         w, h = c.size
         c.clear(C_BG)
+        self.draw_tabs(c, w)
         if not self.shown:
             if self.entries:
                 msg = u"Nothing in this filter"
@@ -621,20 +630,36 @@ class Store:
             c.text((12, h / 2 + 18), u"Options > Refresh catalogue", fill=C_GREY, font="dense")
             return
         cw = w / COLS
-        rows_vis = max(h / CELL_H, 1)
+        rows_vis = max((h - TABS_H) / CELL_H, 1)
         first = self.top_row * COLS
         last = first + (rows_vis + 1) * COLS
         i = first
         while i < len(self.shown) and i < last:
             x, y = cell_xy(i, cw, CELL_H, self.top_row)
+            y = y + TABS_H
             if y < h:
                 self.draw_cell(c, i, x, y, cw)
             i = i + 1
         total_rows = (len(self.shown) + COLS - 1) / COLS
         if total_rows > rows_vis:
-            bh = h * rows_vis / total_rows
-            by = h * self.top_row / total_rows
+            bh = (h - TABS_H) * rows_vis / total_rows
+            by = TABS_H + (h - TABS_H) * self.top_row / total_rows
             c.rectangle((w - 4, by, w - 1, by + bh), outline=C_INK, fill=C_INK)
+
+    def draw_tabs(self, c, w):
+        """Blue tab bar like RetroTele's: the open tab is white with an underline."""
+        c.rectangle((0, 0, w, TABS_H), outline=C_TAB, fill=C_TAB)
+        tw = w / len(TABS)
+        i = 0
+        for t in TABS:
+            x = i * tw
+            if t == self.flt:
+                colour = 0xFFFFFF
+                c.rectangle((x + 6, TABS_H - 4, x + tw - 6, TABS_H - 1), outline=0xFFFFFF, fill=0xFFFFFF)
+            else:
+                colour = 0xB8C8E0
+            c.text((x + (tw - len(t) * 7) / 2, 17), t, fill=colour, font="dense")
+            i = i + 1
 
     # ---- icons: cached on the phone, fetched one at a time when idle
 
@@ -664,7 +689,7 @@ class Store:
         first = self.top_row * COLS
         order = []
         i = first
-        while i < len(self.shown) and i < first + (h / CELL_H + 1) * COLS:
+        while i < len(self.shown) and i < first + ((h - TABS_H) / CELL_H + 1) * COLS:
             order.append(self.shown[i])
             i = i + 1
         for e in self.shown:
@@ -906,17 +931,38 @@ class Store:
             self.install(path)
 
     def install(self, path):
+        """Hands the file to the phone's installer. Tries the content handler
+        (open_standalone / open), then starts the installer process directly.
+        Every step is logged, so a failure shows what this firmware lacks."""
+        up = to_u(path)
+        errs = []
         try:
             if self.content is None:
-                self.content = appuifw.Content_handler()
-            try:
-                self.content.open_standalone(to_u(path))
-            except AttributeError:
-                self.content.open(to_u(path))
+                self.content = appuifw.Content_handler(lambda: None)
+            log("content handler methods: " + str(dir(self.content)))
+            for name in ["open_standalone", "open"]:
+                if hasattr(self.content, name):
+                    try:
+                        getattr(self.content, name)(up)
+                        log("install: started with Content_handler." + name)
+                        return
+                    except:
+                        t = str(sys.exc_info()[0]) + " " + str(sys.exc_info()[1])
+                        log("install: " + name + " failed: " + t)
+                        errs.append(name + ": " + t)
+                else:
+                    log("install: no " + name)
         except:
-            log("install: " + str(sys.exc_info()[1]))
-            appuifw.note(u"Cannot start the installer. Open " + to_u(path) +
-                         u" from the File manager.", "error")
+            log("install: content handler: " + str(sys.exc_info()[0]) + " " + str(sys.exc_info()[1]))
+        for exe in [u"z:\\sys\\bin\\appinstui.exe", u"z:\\sys\\bin\\installer.exe"]:
+            try:
+                e32.start_exe(exe, u'"' + up + u'"')
+                log("install: started " + str(exe))
+                return
+            except:
+                log("install: start_exe " + str(exe) + ": " + str(sys.exc_info()[1]))
+        appuifw.note(u"Cannot start the installer. It is saved as " + up +
+                     u". Open it from File manager.", "error")
 
     # ---- other
 
