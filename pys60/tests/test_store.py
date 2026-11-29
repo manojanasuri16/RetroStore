@@ -45,6 +45,10 @@ check(rs.Store.label.im_func(st, es[0])[1].find("UPDATE") >= 0, "label flags an 
 st.cfg = {"got": {"retrosend": "1.2.2"}}
 check(rs.Store.label.im_func(st, es[0])[1].find("[got 1.2.2]") == 0, "label shows installed version when current")
 
+check(rs.scaled(10673968, 10673968, 202) == 202 and type(rs.scaled(10673968, 10673968, 202)) is int, "scaled: 10 MB download does not overflow into a long")
+check(rs.scaled(0, 100, 50) == 0 and rs.scaled(5, 0, 50) == 0 and rs.scaled(200, 100, 50) == 50, "scaled edge cases")
+check(rs.scaled(500000000, 1000000000, 100) == 50, "scaled: 500 MB of 1 GB = 50%")
+
 # grid layout
 check(rs.wrap_name("RetroSend", 12) == ["RetroSend"], "wrap short name")
 check(rs.wrap_name("Google Maps for S60", 12) == ["Google Maps", "for S60"], "wrap two lines")

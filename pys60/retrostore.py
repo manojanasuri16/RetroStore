@@ -1,4 +1,4 @@
-# RetroStore 0.5.0: an app store for the RetroArchive catalogue, for S60 3rd
+# RetroStore 0.5.1: an app store for the RetroArchive catalogue, for S60 3rd
 # Edition phones (FP1 and FP2) with Python for S60 1.4.5 (Python 2.2).
 # Fetches catalog.txt from a RetroStore relay over plain HTTP (old Symbian TLS
 # cannot talk to today's HTTPS servers), downloads the chosen .sis/.sisx/.jar
@@ -12,7 +12,7 @@ import appuifw
 import graphics
 import key_codes
 
-VERSION = u"0.5.0"
+VERSION = u"0.5.1"
 # The relay is a small HTTP server (relay/relay.py). Change it in the app with
 # Options > Server address, or here for a new default.
 DEFAULT_SERVER = "http://192.168.1.10:1750/"   # test relay on the owner's PC
@@ -83,6 +83,21 @@ def quote(s):
         else:
             out.append("%%%02X" % ord(ch))
     return "".join(out)
+
+
+def scaled(done, total, span):
+    """span * done / total without overflowing: Python 2.2 turns a product over
+    2^31 into a long, which the drawing calls reject (10 MB * 202 did)."""
+    if total <= 0:
+        return 0
+    d = done
+    t = total
+    if t > 1000000:
+        d = d / 1024
+        t = t / 1024
+    if d > t:
+        d = t
+    return span * d / t
 
 
 def vparts(v):
@@ -980,10 +995,10 @@ class Store:
             done, total = self.dl
             tile(c, 12, y0, w - 16, y1, 0xFFFFFF, 3)
             if total > 0:
-                fw = (w - 32 - 6) * done / total
+                fw = scaled(done, total, w - 32 - 6)
                 if fw > 0:
                     c.rectangle((15, y0 + 3, 15 + fw, y1 - 3), outline=C_SEL, fill=C_SEL)
-                label = u"%d%%   %s of %s" % (done * 100 / total, human(done), human(total))
+                label = u"%d%%   %s of %s" % (scaled(done, total, 100), human(done), human(total))
             else:
                 label = human(done)
             c.text(((w - 4 - tw(c, label, "smallb")) / 2, y0 + 20), label, fill=C_INK, font=fnt("smallb"))
@@ -1081,7 +1096,7 @@ class Store:
                 total = e.size
             pct = -1
             if total > 0:
-                pct = done * 100 / total
+                pct = scaled(done, total, 100)
             if pct != last[0]:
                 last[0] = pct
                 self.dl = (done, total)
